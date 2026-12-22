@@ -96,9 +96,9 @@
       <div id="err" role="alert"></div>
       <div class="fila">
         <button type="button" class="sec" id="f-cancelar">Cancelar</button>
-        <button type="submit" id="f-enviar">Confirmar pedido</button>
+        <button type="submit" id="f-enviar">Enviar pedido</button>
       </div>
-      <div class="stock" style="margin-top:10px">Pago simulado: por ahora no se cobra nada.</div>
+      <div class="stock" style="margin-top:10px">Pago en línea aún no disponible. El pedido no reserva inventario hasta que se verifique el pago.</div>
     </form>
   </div>
   <div id="paso-ok" hidden>
@@ -110,8 +110,6 @@
 <div id="carrito"><span id="resumen"></span><button id="btn-comprar">Comprar</button></div>
 
 <script>
-  var SUPABASE_URL = "https://wppvzacfeqhrrjwuibmg.supabase.co";
-  var SUPABASE_KEY = "sb_publishable_s62dCxrPV1F0sZE_eVgBCw_UbMCg46i";
   var NOMBRES = { compromiso:"Anillos de compromiso", anillos:"Anillos", collares:"Collares", aretes:"Aretes", pulseras:"Pulseras", dijes:"Dijes", oro:"Oro", diamantes:"Diamantes" };
 
   var piezas = [], grupos = [], carrito = {}, categoria = "todo";
@@ -181,8 +179,11 @@
       });
       d.textContent = sel.descripcion || "";
       pr.textContent = dinero(sel.precio);
-      st.textContent = sel.stock > 0 ? "Disponibles: " + sel.stock : "Agotada";
-      b.disabled = sel.stock < 1;
+      st.textContent = sel.stock > 0 ? "Disponibles: " + sel.stock : (sel.permite_sin_inventario ? "Disponible bajo pedido" : "Agotada");
+      if (sel.permite_sin_inventario) {
+        st.textContent += " · Fabricación: " + sel.dias_fabricacion + " días";
+      }
+      b.disabled = sel.stock < 1 && !sel.permite_sin_inventario;
       Array.prototype.forEach.call(quil.children, function (q, idx) { q.setAttribute("aria-pressed", g.opciones[idx] === sel ? "true" : "false"); });
     }
     if (g.opciones[0].quilates) {
@@ -208,7 +209,7 @@
 
   function agregar(p) {
     var n = carrito[p.id] || 0;
-    if (n >= p.stock) return;
+    if (n >= 10 || (!p.permite_sin_inventario && n >= p.stock)) return;
     carrito[p.id] = n + 1; actualizarCarrito();
   }
   function actualizarCarrito() {
@@ -233,7 +234,7 @@
     e.preventDefault();
     var btn = document.getElementById("f-enviar"), err = document.getElementById("err");
     err.textContent = ""; btn.disabled = true; btn.textContent = "Enviando…";
-    var items = Object.keys(carrito).map(function (id) { return { id: Number(id), cantidad: carrito[id] }; });
+    var items = Object.keys(carrito).map(function (id) { return { id: id, cantidad: carrito[id] }; });
     try {
       var r = await fetch("/.netlify/functions/crear-pedido", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -245,25 +246,25 @@
       var d = await r.json();
       if (!r.ok) throw new Error(d.error || "No se pudo crear el pedido");
       carrito = {}; actualizarCarrito();
-      document.getElementById("msg-ok").textContent = "Gracias. Tu pedido quedó registrado (n.º " + d.pedidos.join(", ") + "). Te contactaremos por WhatsApp.";
+      document.getElementById("msg-ok").textContent = "Gracias. Tu pedido quedó registrado (n.º " + d.pedidos.join(", ") + ") y está pendiente de pago. No se ha reservado inventario.";
       document.getElementById("paso-form").hidden = true;
       document.getElementById("paso-ok").hidden = false;
       document.getElementById("form-compra").reset();
       cargar();
     } catch (x) { err.textContent = x.message; }
-    btn.disabled = false; btn.textContent = "Confirmar pedido";
+    btn.disabled = false; btn.textContent = "Enviar pedido";
   });
 
   async function cargar() {
     var msg = document.getElementById("msg") || document.createElement("div");
     try {
-      var res = await fetch(SUPABASE_URL + "/rest/v1/piezas?select=*&activa=eq.true&order=created_at.asc", { headers:{ apikey:SUPABASE_KEY } });
+      var res = await fetch("/.netlify/functions/catalogo");
       if (!res.ok) throw new Error("HTTP " + res.status);
       piezas = await res.json();
-      if (!piezas.length) { msg.textContent = "Aún no hay piezas disponibles."; return; }
+      if (!piezas.length) { msg.textContent = "Aún no hay piezas disponibles."; document.getElementById("lista").replaceChildren(msg); return; }
       piezas.forEach(function (p) { p.categoria = p.categoria || "oro"; });
       agrupar(); pintarCategorias(); mostrar();
-    } catch (e) { msg.textContent = "No se pudo cargar el catálogo. Intenta de nuevo en unos minutos."; console.error(e); }
+    } catch (e) { msg.textContent = "No se pudo cargar el catálogo. Intenta de nuevo en unos minutos."; document.getElementById("lista").replaceChildren(msg); console.error(e); }
   }
   cargar();
 </script>
