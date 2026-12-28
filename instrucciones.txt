@@ -1,0 +1,4 @@
+-falta supabase y estructura de la base de datos
+-2 tipos de usuarios de la base de al cliente que va a ser publica y la de admin que no va a ser publica
+-la publica puede consultar cosas y ver tablas pero no puede escribi rmas que en una tabla de pedidos que afecta temporalmente a inventarios para que no se venda mas de lo que se pueda, pero siempre y cuando pase el pago
+-el admin confirma el pedido si hay pago y hay inventario real o se puede pedir

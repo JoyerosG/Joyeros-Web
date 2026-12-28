@@ -1,0 +1,57 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model fabricantes {
+  id       BigInt   @id @default(autoincrement())
+  nombre   String
+  whatsapp String
+  piezas   piezas[]
+}
+
+model piezas {
+  id                     BigInt           @id @default(autoincrement())
+  nombre                 String
+  descripcion            String?
+  precio                 Decimal          @db.Decimal
+  stock                  Int              @default(0)
+  foto_url               String?
+  fabricante_id          BigInt?
+  activa                 Boolean?         @default(true)
+  created_at             DateTime?        @default(now()) @db.Timestamptz(6)
+  categoria              String?          @default("oro")
+  quilates               Decimal?         @db.Decimal
+  fotos_extra            String?
+  permite_sin_inventario Boolean          @default(false)
+  dias_fabricacion       Int              @default(3)
+  fabricante             fabricantes?     @relation(fields: [fabricante_id], references: [id])
+  piezas_pedidos         piezas_pedidos[]
+}
+
+model pedidos {
+  id                BigInt           @id @default(autoincrement())
+  cliente_nombre    String?
+  cliente_telefono  String?
+  cliente_direccion String?
+  estado            String?          @default("pendiente")
+  pago_id           String?
+  pago_verificado   Boolean          @default(false)
+  created_at        DateTime?        @default(now()) @db.Timestamptz(6)
+  piezas_pedidos    piezas_pedidos[]
+}
+
+model piezas_pedidos {
+  id              BigInt   @id @default(autoincrement())
+  pedido_id       BigInt
+  pieza_id        BigInt?
+  cantidad        Int      @default(1)
+  precio_unitario Decimal? @db.Decimal
+  pedido          pedidos  @relation(fields: [pedido_id], references: [id])
+  pieza           piezas?  @relation(fields: [pieza_id], references: [id])
+
+  @@index([pieza_id])
+}
