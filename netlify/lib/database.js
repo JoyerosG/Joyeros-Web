@@ -24,7 +24,12 @@ async function piezasDisponibles(tx, ids) {
     by: ["pieza_id"],
     where: {
       pieza_id: { in: piezas.map((pieza) => pieza.id) },
-      pedido: { estado: "pendiente", pago_verificado: true },
+      pedido: {
+        OR: [
+          { estado: "pendiente", OR: [{ pago_verificado: true }, { reserva_hasta: { gt: new Date() } }] },
+          { estado: "pendiente_simulado", pago_simulado_completado: true },
+        ],
+      },
     },
     _sum: { cantidad: true },
   });

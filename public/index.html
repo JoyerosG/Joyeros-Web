@@ -19,6 +19,7 @@
   .hero h1 em { font-weight:500; color:#d6b25f; }
   .hero p { max-width:36ch; margin:18px auto 28px; opacity:.8; font-size:1.05rem; }
   .cta { display:inline-block; background:#d6b25f; color:#10201d; padding:13px 28px; border-radius:2px; font-weight:600; text-decoration:none; }
+  a[href^="tel:"] { color:inherit; }
   section { max-width:1100px; margin:0 auto; padding:48px 16px 0; }
   h2.titulo { font-family:"Cormorant Garamond",Georgia,serif; font-size:2rem; margin:0 0 20px; }
   #cats { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; }
@@ -51,11 +52,22 @@
   dialog::backdrop { background:rgba(0,0,0,.55); }
   dialog h3 { font-family:"Cormorant Garamond",Georgia,serif; font-size:1.6rem; margin:0 0 4px; }
   dialog label { display:block; font-size:.85rem; color:var(--muted); margin-top:12px; }
-  dialog input, dialog textarea { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:3px; background:var(--bg); color:var(--ink); margin-top:4px; }
+  dialog input, dialog textarea, dialog select { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:3px; background:var(--bg); color:var(--ink); margin-top:4px; }
+  dialog { max-height:90vh; }
+  .pedido-pieza { display:flex; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); }
+  .pedido-pieza .foto { width:72px; height:72px; flex:none; font-size:1.4rem; }
+  .pedido-pieza strong { display:block; }
+  .pedido-cantidad { display:flex; align-items:center; gap:8px; }
+  .pedido-cantidad button { margin:4px 0; padding:5px 11px; }
+  .pedido-total { font-weight:600; margin:12px 0; }
+  gmp-place-autocomplete { display:block; width:100%; margin-top:4px; font:inherit; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:3px; }
+  gmp-place-autocomplete::part(input) { font:inherit; padding:10px; color:var(--ink); }
   dialog .fila { display:flex; gap:8px; }
   dialog .fila button { flex:1; }
   dialog .sec { background:transparent; color:var(--ink); border:1px solid var(--line); }
-  #err { color:#b3261e; font-size:.9rem; min-height:1.2em; margin-top:10px; }
+  #err, #consulta-err { color:#b3261e; font-size:.9rem; min-height:1.2em; margin-top:10px; }
+  #consulta-resultado { overflow-wrap:anywhere; }
+  .consulta-datos { white-space:pre-line; }
   #msg-ok { padding:8px 0; }
   main { padding-bottom:130px; }
   footer { text-align:center; color:var(--muted); font-size:.85rem; padding:40px 16px 140px; }
@@ -71,6 +83,7 @@
   <h1>Oro y diamantes,<br><em>a tu medida</em></h1>
   <p>Piezas de oro de catálogo y anillos de diamante en quilates estándar.</p>
   <a class="cta" href="#catalogo">Ver catálogo</a>
+  <button type="button" class="cta" id="btn-seguimiento">Consultar pedido</button>
 </header>
 
 <section>
@@ -84,21 +97,46 @@
     <div id="lista"><div id="msg">Cargando piezas…</div></div>
   </section>
 </main>
-<footer>Joyeros González · México</footer>
+<footer>Joyeros González · México<br>Preguntas o cambios: <a href="tel:+523325115646">33 2511 5646</a></footer>
 <dialog id="dlg">
   <div id="paso-form">
     <h3>Finalizar compra</h3>
-    <div id="dlg-total" class="stock"></div>
+    <div id="pedido-resumen"></div>
+    <div id="dlg-total" class="pedido-total"></div>
     <form id="form-compra">
+      <h3>Datos de envío</h3>
       <label>Nombre completo<input id="f-nombre" required maxlength="120" autocomplete="name"></label>
-      <label>Teléfono / WhatsApp<input id="f-tel" required type="tel" maxlength="30" autocomplete="tel"></label>
-      <label>Dirección de entrega<textarea id="f-dir" required rows="3" maxlength="300" autocomplete="street-address"></textarea></label>
+      <label>País y lada
+        <select id="f-pais-tel" required>
+          <option value="MX" data-digitos="10">🇲🇽 México (+52)</option>
+          <option value="US" data-digitos="10">🇺🇸 Estados Unidos (+1)</option>
+          <option value="GT" data-digitos="8">🇬🇹 Guatemala (+502)</option>
+          <option value="BZ" data-digitos="7">🇧🇿 Belice (+501)</option>
+        </select>
+      </label>
+      <label>Teléfono / WhatsApp<input id="f-tel" required type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" title="Ingresa 10 dígitos, sin espacios ni símbolos" autocomplete="tel-national"></label>
+      <div id="places-contenedor" hidden>
+        <label id="places-label">Buscar dirección con Google Places</label>
+        <div id="places"></div>
+        <div id="places-estado" class="stock" role="status">Cargando búsqueda de direcciones…</div>
+      </div>
+      <label>Calle<input id="f-calle" required maxlength="100" autocomplete="address-line1"></label>
+      <label>Número exterior<input id="f-exterior" required maxlength="20"></label>
+      <label>Número interior (opcional)<input id="f-interior" maxlength="20" autocomplete="address-line2"></label>
+      <label>Código postal<input id="f-cp" required maxlength="5" pattern="[0-9]{5}" inputmode="numeric" autocomplete="postal-code" title="Ingresa 5 dígitos"></label>
+      <div id="sepomex-estado" class="stock" role="status">Al ingresar el código postal se consultará el servicio comunitario SEPOMEX.</div>
+      <label>Colonia<input id="f-colonia" required maxlength="100" list="colonias"></label>
+      <datalist id="colonias"></datalist>
+      <label>Ciudad<input id="f-ciudad" required maxlength="100" autocomplete="address-level2"></label>
+      <label>Estado<input id="f-estado" required maxlength="100" autocomplete="address-level1"></label>
+      <label>Referencias (opcional)<textarea id="f-referencias" rows="2" maxlength="200"></textarea></label>
       <div id="err" role="alert"></div>
       <div class="fila">
         <button type="button" class="sec" id="f-cancelar">Cancelar</button>
-        <button type="submit" id="f-enviar">Enviar pedido</button>
+        <button type="submit" id="f-enviar" disabled>Proceder al pago</button>
       </div>
-      <div class="stock" style="margin-top:10px">Pago en línea aún no disponible. El pedido no reserva inventario hasta que se verifique el pago.</div>
+      <div id="pago-estado" class="stock" style="margin-top:10px" role="status">Comprobando disponibilidad del pago…</div>
+      <div class="stock">La reserva inicial dura cinco minutos. El pago simulado no realiza ningún cobro.</div>
     </form>
   </div>
   <div id="paso-ok" hidden>
@@ -106,6 +144,30 @@
     <p id="msg-ok"></p>
     <button id="ok-cerrar">Cerrar</button>
   </div>
+</dialog>
+<dialog id="dlg-consulta">
+  <h3>Consultar pedido</h3>
+  <p class="stock">Ingresa el número, el teléfono y la fecha de creación de tu pedido (hora de Ciudad de México).</p>
+  <form id="form-consulta">
+    <label>Número de pedido<input id="consulta-numero" required maxlength="36" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}" autocomplete="off"></label>
+    <label>País y lada
+      <select id="consulta-pais" required>
+        <option value="MX" data-digitos="10">🇲🇽 México (+52)</option>
+        <option value="US" data-digitos="10">🇺🇸 Estados Unidos (+1)</option>
+        <option value="GT" data-digitos="8">🇬🇹 Guatemala (+502)</option>
+        <option value="BZ" data-digitos="7">🇧🇿 Belice (+501)</option>
+      </select>
+    </label>
+    <label>Teléfono / WhatsApp<input id="consulta-tel" required type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" title="Ingresa 10 dígitos, sin espacios ni símbolos" autocomplete="tel-national"></label>
+    <label>Fecha de creación<input id="consulta-fecha" required type="date"></label>
+    <div id="consulta-err" role="alert"></div>
+    <div class="fila">
+      <button type="button" class="sec" id="consulta-cerrar">Cerrar</button>
+      <button type="submit" id="consulta-enviar">Consultar</button>
+    </div>
+  </form>
+  <div id="consulta-resultado" aria-live="polite"></div>
+  <p class="stock">Para dudas o cambios, llámanos al <a href="tel:+523325115646">33 2511 5646</a>.</p>
 </dialog>
 <div id="carrito"><span id="resumen"></span><button id="btn-comprar">Comprar</button></div>
 
@@ -218,10 +280,220 @@
     document.getElementById("carrito").classList.toggle("visible", cuenta > 0);
     document.getElementById("resumen").textContent = cuenta + (cuenta === 1 ? " pieza · " : " piezas · ") + dinero(total);
   }
-  var dlg = document.getElementById("dlg");
-  document.getElementById("btn-comprar").addEventListener("click", function () {
-    var total = 0; piezas.forEach(function (p) { total += (carrito[p.id] || 0) * p.precio; });
+  var dlg = document.getElementById("dlg"), pagoHabilitado = false, procesando = false, seleccionPlaces = 0;
+  function actualizarTelefono(paisId, telefonoId) {
+    var pais = document.getElementById(paisId), telefono = document.getElementById(telefonoId);
+    var digitos = pais.selectedOptions[0].dataset.digitos;
+    telefono.maxLength = Number(digitos);
+    telefono.pattern = "[0-9]{" + digitos + "}";
+    telefono.title = "Ingresa " + digitos + " dígitos, sin espacios ni símbolos";
+  }
+  document.getElementById("f-pais-tel").addEventListener("change", function () { actualizarTelefono("f-pais-tel", "f-tel"); });
+  document.getElementById("consulta-pais").addEventListener("change", function () { actualizarTelefono("consulta-pais", "consulta-tel"); });
+  function totalPedido() {
+    var total = 0;
+    piezas.forEach(function (p) { total += (carrito[p.id] || 0) * p.precio; });
     document.getElementById("dlg-total").textContent = "Total: " + dinero(total);
+  }
+  function fotoPedido(nombre, url) {
+    var foto = document.createElement("div"); foto.className = "foto";
+    if (url) {
+      var img = document.createElement("img"); img.src = url; img.alt = nombre; foto.appendChild(img);
+    } else foto.textContent = "JG";
+    return foto;
+  }
+  function pintarResumen() {
+    var cont = document.getElementById("pedido-resumen");
+    cont.textContent = "";
+    piezas.forEach(function (p) {
+      var cantidad = carrito[p.id] || 0;
+      if (!cantidad) return;
+      var fila = document.createElement("div"); fila.className = "pedido-pieza";
+      var foto = fotoPedido(p.nombre, p.foto_url);
+      var detalle = document.createElement("div");
+      var nombre = document.createElement("strong"); nombre.textContent = p.nombre + (p.quilates ? " · " + p.quilates + " ct" : "");
+      var datos = document.createElement("div"); datos.textContent = "Precio unitario: " + dinero(p.precio);
+      var subtotal = document.createElement("div");
+      var controles = document.createElement("div"); controles.className = "pedido-cantidad";
+      var menos = document.createElement("button"); menos.type = "button"; menos.className = "sec"; menos.textContent = "−";
+      menos.setAttribute("aria-label", "Disminuir cantidad de " + nombre.textContent);
+      var cuenta = document.createElement("span");
+      var mas = document.createElement("button"); mas.type = "button"; mas.className = "sec"; mas.textContent = "+";
+      mas.setAttribute("aria-label", "Aumentar cantidad de " + nombre.textContent);
+      function actualizarPieza() {
+        cantidad = carrito[p.id] || 0;
+        cuenta.textContent = "Cantidad: " + cantidad;
+        subtotal.textContent = "Subtotal: " + dinero(cantidad * p.precio);
+        mas.disabled = cantidad >= 10 || (!p.permite_sin_inventario && cantidad >= p.stock);
+        totalPedido();
+      }
+      menos.addEventListener("click", function () {
+        if (procesando) return;
+        if (carrito[p.id] === 1) {
+          delete carrito[p.id];
+          fila.remove();
+          actualizarCarrito(); totalPedido();
+          var siguiente = cont.querySelector("button");
+          if (siguiente) siguiente.focus();
+          else dlg.close();
+        } else {
+          carrito[p.id]--; actualizarCarrito(); actualizarPieza();
+        }
+      });
+      mas.addEventListener("click", function () {
+        if (procesando) return;
+        agregar(p); actualizarPieza();
+      });
+      controles.append(menos, cuenta, mas);
+      detalle.append(nombre, datos, controles, subtotal);
+      if (p.permite_sin_inventario) {
+        var aviso = document.createElement("div"); aviso.className = "stock";
+        aviso.textContent = "Sobre pedido · Fabricación: " + p.dias_fabricacion + " días";
+        detalle.appendChild(aviso);
+      }
+      fila.append(foto, detalle); cont.appendChild(fila);
+      actualizarPieza();
+    });
+    totalPedido();
+  }
+
+  function estadoPlaces(texto) { document.getElementById("places-estado").textContent = texto; }
+  var consultaCP, coloniasCP = [], datosCP = {};
+  function estadoSepomex(texto) { document.getElementById("sepomex-estado").textContent = texto; }
+  function completarColonia() {
+    var valor = document.getElementById("f-colonia").value;
+    var coincidencia = coloniasCP.find(function (c) { return c.d_asenta === valor; });
+    if (!coincidencia) return;
+    datosCP.ciudad = coincidencia.d_ciudad || coincidencia.d_mnpio || "";
+    datosCP.estado = coincidencia.d_estado || "";
+    document.getElementById("f-ciudad").value = datosCP.ciudad;
+    document.getElementById("f-estado").value = datosCP.estado;
+  }
+  async function buscarCP() {
+    if (consultaCP) consultaCP.abort();
+    var cp = document.getElementById("f-cp").value;
+    ["ciudad", "estado"].forEach(function (campo) {
+      var input = document.getElementById("f-" + campo);
+      if (datosCP[campo] && input.value === datosCP[campo]) input.value = "";
+    });
+    datosCP = {}; coloniasCP = [];
+    document.getElementById("colonias").textContent = "";
+    if (!/^\d{5}$/.test(cp)) {
+      estadoSepomex("Ingresa cinco dígitos para buscar colonias; también puedes llenar los datos manualmente.");
+      return;
+    }
+    var consulta = new AbortController(); consultaCP = consulta;
+    estadoSepomex("Buscando colonias…");
+    try {
+      var pagina = 1, totalPaginas = 1, resultados = [];
+      do {
+        var r = await fetch("https://sepomex.kurenn.dev/api/v1/zip_codes?zip_code=" + encodeURIComponent(cp) + "&per_page=200&page=" + pagina, { signal: consulta.signal });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        var datos = await r.json();
+        if (!Array.isArray(datos.zip_codes) || !datos.meta || !datos.meta.pagination ||
+            !Number.isInteger(datos.meta.pagination.total_pages) || datos.meta.pagination.total_pages > 20) {
+          throw new Error("Respuesta SEPOMEX inválida");
+        }
+        resultados = resultados.concat(datos.zip_codes.filter(function (c) {
+          return c.d_codigo === cp && typeof c.d_asenta === "string" && typeof c.d_estado === "string";
+        }));
+        totalPaginas = datos.meta.pagination.total_pages;
+        pagina++;
+      } while (pagina <= totalPaginas);
+      if (consulta.signal.aborted) return;
+      coloniasCP = resultados;
+      var lista = document.getElementById("colonias");
+      Array.from(new Set(resultados.map(function (c) { return c.d_asenta; }))).forEach(function (nombre) {
+        var opcion = document.createElement("option"); opcion.value = nombre; lista.appendChild(opcion);
+      });
+      var ciudades = Array.from(new Set(resultados.map(function (c) { return c.d_ciudad || c.d_mnpio || ""; })));
+      var estados = Array.from(new Set(resultados.map(function (c) { return c.d_estado; })));
+      if (ciudades.length === 1 && ciudades[0]) {
+        datosCP.ciudad = ciudades[0]; document.getElementById("f-ciudad").value = ciudades[0];
+      }
+      if (estados.length === 1 && estados[0]) {
+        datosCP.estado = estados[0]; document.getElementById("f-estado").value = estados[0];
+      }
+      completarColonia();
+      estadoSepomex(resultados.length ? "Selecciona tu colonia o ingresa los datos manualmente." : "No se encontró el código postal. Ingresa los datos manualmente.");
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      console.error("Error al consultar SEPOMEX:", error);
+      estadoSepomex("No se pudo consultar SEPOMEX. Ingresa los datos manualmente.");
+    }
+  }
+  document.getElementById("f-cp").addEventListener("input", buscarCP);
+  document.getElementById("f-colonia").addEventListener("input", completarColonia);
+  async function iniciarPlaces(key) {
+    if (!key) { estadoPlaces("Búsqueda de direcciones no configurada. Ingresa la dirección manualmente."); return; }
+    try {
+      await new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        script.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(key) + "&loading=async&language=es&region=MX";
+        script.onload = resolve; script.onerror = reject; document.head.appendChild(script);
+      });
+      var biblioteca = await google.maps.importLibrary("places");
+      var buscador = new biblioteca.PlaceAutocompleteElement({ includedRegionCodes: ["mx"] });
+      buscador.placeholder = "Busca tu dirección";
+      buscador.setAttribute("aria-label", "Buscar dirección con Google Places");
+      buscador.addEventListener("gmp-error", function () { estadoPlaces("No se pudo buscar la dirección. Ingresa los datos manualmente."); });
+      buscador.addEventListener("gmp-select", async function (evento) {
+        var seleccion = ++seleccionPlaces;
+        try {
+          var lugar = evento.placePrediction.toPlace();
+          await lugar.fetchFields({ fields: ["addressComponents"] });
+          if (seleccion !== seleccionPlaces) return;
+          var componentes = lugar.addressComponents || [];
+          function componente(tipos) {
+            for (var tipo of tipos) {
+              var encontrado = componentes.find(function (c) { return c.types.includes(tipo); });
+              if (encontrado) return encontrado.longText || "";
+            }
+            return "";
+          }
+          document.getElementById("f-calle").value = componente(["route"]);
+          document.getElementById("f-exterior").value = componente(["street_number"]);
+          document.getElementById("f-colonia").value = componente(["sublocality_level_1", "neighborhood", "sublocality"]);
+          document.getElementById("f-cp").value = componente(["postal_code"]);
+          document.getElementById("f-ciudad").value = componente(["locality", "administrative_area_level_2"]);
+          document.getElementById("f-estado").value = componente(["administrative_area_level_1"]);
+          buscarCP();
+          estadoPlaces("Revisa y completa los datos de la dirección.");
+        } catch (error) {
+          console.error("Error al consultar la dirección:", error);
+          estadoPlaces("No se pudo consultar la dirección. Ingresa los datos manualmente.");
+        }
+      });
+      document.getElementById("places").appendChild(buscador);
+      estadoPlaces("Selecciona una dirección o ingrésala manualmente.");
+    } catch (error) {
+      console.error("Error al cargar Google Places:", error);
+      estadoPlaces("No se pudo cargar la búsqueda. Ingresa la dirección manualmente.");
+    }
+  }
+  window.gm_authFailure = function () { estadoPlaces("No se pudo autorizar Google Places. Ingresa la dirección manualmente."); };
+  async function configurarCompra() {
+    try {
+      var respuesta = await fetch("/.netlify/functions/configuracion-compra", { cache: "no-store" });
+      if (!respuesta.ok) throw new Error("HTTP " + respuesta.status);
+      var config = await respuesta.json();
+      pagoHabilitado = config.pagoSimulado === true;
+      document.getElementById("f-enviar").disabled = !pagoHabilitado;
+      document.getElementById("pago-estado").textContent = pagoHabilitado
+        ? "Pago simulado: no se realizará ningún cobro; el pedido quedará pendiente de pago."
+        : "Pago no disponible actualmente.";
+      if (config.googlePlacesHabilitado === true) {
+        document.getElementById("places-contenedor").hidden = false;
+        iniciarPlaces(config.googleMapsApiKey);
+      }
+    } catch (error) {
+      console.error("Error al consultar la configuración de compra:", error);
+      document.getElementById("pago-estado").textContent = "No se pudo comprobar la disponibilidad del pago.";
+      estadoPlaces("No se pudo cargar la búsqueda. Ingresa la dirección manualmente.");
+    }
+  }
+  document.getElementById("btn-comprar").addEventListener("click", function () {
+    pintarResumen();
     document.getElementById("paso-form").hidden = false;
     document.getElementById("paso-ok").hidden = true;
     document.getElementById("err").textContent = "";
@@ -229,30 +501,139 @@
   });
   document.getElementById("f-cancelar").addEventListener("click", function () { dlg.close(); });
   document.getElementById("ok-cerrar").addEventListener("click", function () { dlg.close(); });
+  dlg.addEventListener("click", function (e) {
+    if (procesando || e.target !== dlg) return;
+    var rect = dlg.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dlg.close();
+  });
+  dlg.addEventListener("cancel", function (e) { if (procesando) e.preventDefault(); });
 
+  async function identificadorSolicitud(datos) {
+    var bytes = new TextEncoder().encode(JSON.stringify(datos));
+    var hashBytes = await crypto.subtle.digest("SHA-256", bytes);
+    var hash = Array.from(new Uint8Array(hashBytes), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    var id = sessionStorage.getItem("compra-id");
+    if (!id || sessionStorage.getItem("compra-hash") !== hash) {
+      id = crypto.randomUUID();
+      sessionStorage.setItem("compra-id", id);
+      sessionStorage.setItem("compra-hash", hash);
+    }
+    return id;
+  }
   document.getElementById("form-compra").addEventListener("submit", async function (e) {
     e.preventDefault();
     var btn = document.getElementById("f-enviar"), err = document.getElementById("err");
-    err.textContent = ""; btn.disabled = true; btn.textContent = "Enviando…";
+    if (procesando) return;
+    if (!pagoHabilitado) { err.textContent = "El pago no está disponible"; return; }
+    procesando = true;
+    document.getElementById("f-cancelar").disabled = true;
+    document.querySelectorAll("#pedido-resumen button").forEach(function (control) { control.disabled = true; });
+    err.textContent = ""; btn.disabled = true; btn.textContent = "Procesando…";
     var items = Object.keys(carrito).map(function (id) { return { id: id, cantidad: carrito[id] }; });
     try {
+      var datosCompra = { items: items, cliente: {
+        nombre: document.getElementById("f-nombre").value,
+        telefono: document.getElementById("f-tel").value,
+        paisTelefono: document.getElementById("f-pais-tel").value,
+        calle: document.getElementById("f-calle").value,
+        numeroExterior: document.getElementById("f-exterior").value,
+        numeroInterior: document.getElementById("f-interior").value,
+        colonia: document.getElementById("f-colonia").value,
+        codigoPostal: document.getElementById("f-cp").value,
+        ciudad: document.getElementById("f-ciudad").value,
+        estado: document.getElementById("f-estado").value,
+        referencias: document.getElementById("f-referencias").value } };
+      datosCompra.solicitudId = await identificadorSolicitud(datosCompra);
       var r = await fetch("/.netlify/functions/crear-pedido", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items: items, cliente: {
-          nombre: document.getElementById("f-nombre").value,
-          telefono: document.getElementById("f-tel").value,
-          direccion: document.getElementById("f-dir").value } })
+        body: JSON.stringify(datosCompra)
       });
       var d = await r.json();
+      if (d.reservaVencida) { sessionStorage.removeItem("compra-id"); sessionStorage.removeItem("compra-hash"); }
       if (!r.ok) throw new Error(d.error || "No se pudo crear el pedido");
+      sessionStorage.removeItem("compra-id"); sessionStorage.removeItem("compra-hash");
       carrito = {}; actualizarCarrito();
-      document.getElementById("msg-ok").textContent = "Gracias. Tu pedido quedó registrado (n.º " + d.pedidos.join(", ") + ") y está pendiente de pago. No se ha reservado inventario.";
+      document.getElementById("msg-ok").textContent = "Tu pedido (n.º " + d.pedidos.join(", ") + ") se registró por " + dinero(d.total) + ". Guarda este número y la fecha " + d.fechaCreacion + " para consultarlo. Pago simulado exitoso: no se realizó ningún cobro y tus piezas quedaron apartadas para revisión.";
       document.getElementById("paso-form").hidden = true;
       document.getElementById("paso-ok").hidden = false;
+      seleccionPlaces++;
+      if (consultaCP) consultaCP.abort();
+      coloniasCP = []; datosCP = {}; document.getElementById("colonias").textContent = "";
       document.getElementById("form-compra").reset();
+      actualizarTelefono("f-pais-tel", "f-tel");
       cargar();
-    } catch (x) { err.textContent = x.message; }
-    btn.disabled = false; btn.textContent = "Enviar pedido";
+    } catch (x) { err.textContent = x.message; pintarResumen(); }
+    procesando = false;
+    document.getElementById("f-cancelar").disabled = false;
+    btn.disabled = !pagoHabilitado; btn.textContent = "Proceder al pago";
+  });
+
+  var dlgConsulta = document.getElementById("dlg-consulta"), consultaPedido;
+  document.getElementById("btn-seguimiento").addEventListener("click", function () { dlgConsulta.showModal(); });
+  document.getElementById("consulta-cerrar").addEventListener("click", function () { dlgConsulta.close(); });
+  dlgConsulta.addEventListener("click", function (e) {
+    if (e.target !== dlgConsulta) return;
+    var rect = dlgConsulta.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dlgConsulta.close();
+  });
+  dlgConsulta.addEventListener("close", function () {
+    if (consultaPedido) consultaPedido.abort();
+    document.getElementById("form-consulta").reset();
+    actualizarTelefono("consulta-pais", "consulta-tel");
+    document.getElementById("consulta-resultado").textContent = "";
+    document.getElementById("consulta-err").textContent = "";
+  });
+  document.getElementById("form-consulta").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    if (consultaPedido) consultaPedido.abort();
+    var error = document.getElementById("consulta-err"), resultado = document.getElementById("consulta-resultado");
+    var boton = document.getElementById("consulta-enviar");
+    error.textContent = ""; resultado.textContent = ""; boton.disabled = true;
+    var consulta = new AbortController(); consultaPedido = consulta;
+    try {
+      var r = await fetch("/.netlify/functions/consultar-pedido", {
+        method:"POST", headers:{ "Content-Type":"application/json" }, signal:consulta.signal,
+        body:JSON.stringify({
+          numero:document.getElementById("consulta-numero").value,
+          paisTelefono:document.getElementById("consulta-pais").value,
+          telefono:document.getElementById("consulta-tel").value,
+          fecha:document.getElementById("consulta-fecha").value,
+        }),
+      });
+      var datos = await r.json();
+      if (!r.ok) throw new Error(datos.error || "No se pudo consultar el pedido");
+      if (consulta.signal.aborted) return;
+      var p = datos.pedido;
+      var lineas = [
+        "Número de pedido: " + p.numero, "Fecha: " + p.fecha, "Estatus: " + p.estado,
+        "Nombre: " + (p.nombre || "No disponible"), "Teléfono: " + (p.telefono || "No disponible"),
+        "Dirección: " + (p.direccion || "No disponible"),
+      ];
+      var datosPedido = document.createElement("div"); datosPedido.className = "consulta-datos";
+      datosPedido.textContent = lineas.join("\n"); resultado.appendChild(datosPedido);
+      var titulo = document.createElement("h3"); titulo.textContent = "Piezas"; resultado.appendChild(titulo);
+      p.piezas.forEach(function (pieza) {
+        var fila = document.createElement("div"); fila.className = "pedido-pieza";
+        var detalle = document.createElement("div");
+        var nombre = document.createElement("strong");
+        nombre.textContent = pieza.nombre + (pieza.quilates ? " · " + pieza.quilates + " ct" : "");
+        var precio = document.createElement("div");
+        precio.textContent = "Precio unitario: " + (pieza.precioUnitario === null ? "No disponible" : dinero(pieza.precioUnitario));
+        var cantidad = document.createElement("div"); cantidad.className = "pedido-cantidad";
+        cantidad.textContent = "Cantidad: " + pieza.cantidad;
+        var subtotal = document.createElement("div");
+        subtotal.textContent = "Subtotal: " + (pieza.subtotal === null ? "No disponible" : dinero(pieza.subtotal));
+        detalle.append(nombre, precio, cantidad, subtotal);
+        fila.append(fotoPedido(pieza.nombre, pieza.fotoUrl), detalle); resultado.appendChild(fila);
+      });
+      var total = document.createElement("div"); total.className = "pedido-total";
+      total.textContent = "Total: " + (p.total === null ? "No disponible" : dinero(p.total));
+      resultado.appendChild(total);
+    } catch (x) {
+      if (!consulta.signal.aborted && x.name !== "AbortError") error.textContent = x.message;
+    } finally {
+      if (consultaPedido === consulta) { consultaPedido = null; boton.disabled = false; }
+    }
   });
 
   async function cargar() {
@@ -266,6 +647,7 @@
       agrupar(); pintarCategorias(); mostrar();
     } catch (e) { msg.textContent = "No se pudo cargar el catálogo. Intenta de nuevo en unos minutos."; document.getElementById("lista").replaceChildren(msg); console.error(e); }
   }
+  configurarCompra();
   cargar();
 </script>
 </body>
