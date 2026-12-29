@@ -63,14 +63,14 @@ completada y pedidos `pendiente` con pago real verificado. No hay reserva
 temporal de cinco minutos en el flujo nuevo: el catálogo aparta las unidades
 pagadas hasta que se confirmen o cancelen. El stock físico no cambia hasta la
 confirmación administrativa. Las piezas con `permite_sin_inventario` pueden
-solicitarse sin existencias. El aviso de cinco minutos que aún aparece en la
-interfaz está desactualizado y deberá retirarse antes de publicar.
+solicitarse sin existencias.
 
 Cada intento lleva un identificador único: los reintentos con los mismos datos
 devuelven el mismo pedido, y con datos diferentes se rechazan. El navegador lo
 conserva durante la sesión ante errores o recargas. Una compra nueva después
 de recibir la confirmación usa otro identificador; no puede distinguirse
-automáticamente de una compra repetida intencional.
+automáticamente de una compra repetida intencional. Si el pedido fue cancelado,
+un reintento devuelve 409; el cliente puede iniciar otra compra de forma explícita.
 
 ## Administración local
 
@@ -139,8 +139,13 @@ positivas. Respalda los datos antes de ejecutarlo.
 El script reemplaza las políticas asignadas exclusivamente a los roles de
 joyería en piezas y pedidos, y sus permisos directos sobre esas tablas.
 Conserva las políticas de otros roles y aborta ante políticas PUBLIC o
-compartidas que puedan interferir. También añade una política de lectura para
-`joyeria_admin` en fabricantes. Revisa cualquier error antes de continuar.
+compartidas que puedan interferir. En `fabricantes`, en cambio, activa RLS,
+retira las políticas y los permisos anteriores y deja lectura únicamente para
+`joyeria_admin`. También retira los permisos de `PUBLIC`, `anon` y
+`authenticated` sobre esa tabla; esto deshabilita su acceso por la Data API.
+El propietario, los superusuarios y los miembros con acceso al rol
+administrativo conservan sus facultades. Revisa cualquier error antes de
+continuar.
 
 La aplicación pública usa `DATABASE_URL` con `joyeria_publico`: SELECT e INSERT
 limitados, sin UPDATE, DELETE ni TRUNCATE. Para bloquear piezas sin conceder
@@ -148,8 +153,8 @@ UPDATE, el script instala una función `SECURITY DEFINER` parametrizada y sin
 SQL dinámico; su propietario confiable conserva los permisos de bloqueo. El
 script concede a `joyeria_admin` SELECT, INSERT, UPDATE y DELETE sobre las tres
 tablas y las políticas RLS correspondientes; DELETE se necesita para limpiar
-las pruebas y no se restringe a ellas por la base. También concede lectura de
-fabricantes. La política de inserción de pagos simulados debe retirarse al
+las pruebas y no se restringe a ellas por la base. En fabricantes concede
+solo lectura. La política de inserción de pagos simulados debe retirarse al
 integrar el pago real.
 
 Estos permisos **no aíslan a cada cliente**: el rol público compartido puede

@@ -138,7 +138,6 @@
         <button type="submit" id="f-enviar" disabled>Proceder al pago</button>
       </div>
       <div id="pago-estado" class="stock" style="margin-top:10px" role="status">Comprobando disponibilidad del pago…</div>
-      <div class="stock">La reserva inicial dura cinco minutos. El pago simulado no realiza ningún cobro.</div>
     </form>
   </div>
   <div id="paso-ok" hidden>
@@ -483,7 +482,7 @@
       pagoHabilitado = config.pagoSimulado === true;
       document.getElementById("f-enviar").disabled = !pagoHabilitado;
       document.getElementById("pago-estado").textContent = pagoHabilitado
-        ? "Pago simulado: no se realizará ningún cobro; el pedido quedará pendiente de pago."
+        ? "Pago simulado: no se realizará ningún cobro; el pedido quedará pendiente de revisión."
         : "Pago no disponible actualmente.";
       if (config.googlePlacesHabilitado === true) {
         document.getElementById("places-contenedor").hidden = false;
@@ -552,7 +551,7 @@
         body: JSON.stringify(datosCompra)
       });
       var d = await r.json();
-      if (d.reservaVencida) { sessionStorage.removeItem("compra-id"); sessionStorage.removeItem("compra-hash"); }
+      if (d.pedidoCancelado) { sessionStorage.removeItem("compra-id"); sessionStorage.removeItem("compra-hash"); }
       if (!r.ok) throw new Error(d.error || "No se pudo crear el pedido");
       sessionStorage.removeItem("compra-id"); sessionStorage.removeItem("compra-hash");
       carrito = {}; actualizarCarrito();

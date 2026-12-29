@@ -2,6 +2,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { escenario } = require("./db-pruebas");
 
+test("no intenta limpiar la base si no se creó ningún registro", async () => {
+  await escenario({}).limpiar();
+});
+
 test("compra, confirmación y cancelación simultáneas en PostgreSQL", {
   skip: process.env.RUN_DB_TESTS !== "true",
 }, async () => {
@@ -16,7 +20,8 @@ test("compra, confirmación y cancelación simultáneas en PostgreSQL", {
   process.env.PAGO_SIMULADO = "true";
   try {
     const pieza = await prueba.crearPieza();
-    const inicial = await comprar(prueba.compra(pieza, prueba.solicitud()));
+    const compraInicial = prueba.compra(pieza, prueba.solicitud());
+    const inicial = await comprar(compraInicial);
     assert.equal(inicial.statusCode, 200);
     const numero = JSON.parse(inicial.body).pedidos[0];
     const operacion = (accion) => ({
@@ -34,6 +39,9 @@ test("compra, confirmación y cancelación simultáneas en PostgreSQL", {
     assert.ok([200, 409].includes(venta.statusCode));
     const pedido = await db.pedidos.findUnique({ where: { codigo_publico: numero }, select: { estado: true } });
     assert.equal(pedido.estado, "cancelado");
+    const reintento = await comprar(compraInicial);
+    assert.equal(reintento.statusCode, 409);
+    assert.equal(JSON.parse(reintento.body).pedidoCancelado, true);
     const stock = (await db.piezas.findUnique({ where: { id: pieza }, select: { stock: true } })).stock;
     assert.equal(stock, 1);
     const reservas = await db.pedidos.count({

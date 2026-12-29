@@ -82,11 +82,14 @@ exports.handler = async (event) => {
       .sort((a, b) => a[0].localeCompare(b[0])),
   })).digest("hex");
   const seleccionPedido = {
-    codigo_publico: true, created_at: true, solicitud_hash: true,
+    codigo_publico: true, created_at: true, solicitud_hash: true, estado: true,
     piezas_pedidos: { select: { cantidad: true, precio_unitario: true } },
   };
   function pedidoExistente(pedido) {
     if (pedido.solicitud_hash !== hash) return { error: "Este intento de compra corresponde a otros datos", codigo: 409 };
+    if (pedido.estado === "cancelado") {
+      return { error: "Este pedido fue cancelado. Si deseas comprar de nuevo, inicia otro pedido.", codigo: 409, pedidoCancelado: true };
+    }
     const total = pedido.piezas_pedidos.reduce(
       (suma, pieza) => suma.plus(new Prisma.Decimal(pieza.precio_unitario).times(pieza.cantidad)),
       new Prisma.Decimal(0)
@@ -167,7 +170,10 @@ exports.handler = async (event) => {
       pedido = pedidoExistente(anterior);
     }
 
-    if (pedido.error) return resp(pedido.codigo, { error: pedido.error });
+    if (pedido.error) return resp(pedido.codigo, {
+      error: pedido.error,
+      ...(pedido.pedidoCancelado ? { pedidoCancelado: true } : {}),
+    });
     return resp(200, {
       ok: true, pedidos: [pedido.codigo], fechaCreacion: fechaPedido(pedido.fecha), total: pedido.total,
       pagoSimulado: true,

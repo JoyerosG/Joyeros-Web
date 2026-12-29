@@ -34,6 +34,7 @@ function escenario(db) {
   }
 
   async function limpiar() {
+    if (!piezas.length && !solicitudes.length) return;
     let pedidos = [];
     try {
       pedidos = await db.pedidos.findMany({

@@ -35,7 +35,8 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = rol)
      OR EXISTS (
        SELECT 1 FROM pg_class
-       WHERE oid IN ('public.piezas'::regclass, 'public.pedidos'::regclass, 'public.piezas_pedidos'::regclass)
+       WHERE oid IN ('public.piezas'::regclass, 'public.fabricantes'::regclass,
+                     'public.pedidos'::regclass, 'public.piezas_pedidos'::regclass)
          AND relowner = rol
      ) THEN
     RAISE EXCEPTION 'joyeria_publico no debe ser superusuario, omitir RLS, ser propietario ni pertenecer a otros roles';
@@ -66,13 +67,6 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Hay políticas PUBLIC o compartidas con otros roles; revísalas antes de continuar';
   END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_policy
-    WHERE polrelid = 'public.fabricantes'::regclass AND polname = 'admin_lee_fabricantes'
-      AND NOT polroles <@ ARRAY[admin]
-  ) THEN
-    RAISE EXCEPTION 'La política admin_lee_fabricantes pertenece a otros roles; revísala antes de continuar';
-  END IF;
   IF EXISTS (SELECT 1 FROM public.piezas WHERE stock < 0)
      OR EXISTS (SELECT 1 FROM public.piezas_pedidos WHERE cantidad <= 0) THEN
     RAISE EXCEPTION 'Corrige primero el stock negativo o las cantidades no positivas';
@@ -91,8 +85,40 @@ ALTER TABLE public.piezas_pedidos DROP CONSTRAINT IF EXISTS piezas_pedidos_canti
 ALTER TABLE public.piezas_pedidos ADD CONSTRAINT piezas_pedidos_cantidad_positiva CHECK (cantidad > 0);
 
 ALTER TABLE public.piezas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fabricantes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pedidos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.piezas_pedidos ENABLE ROW LEVEL SECURITY;
+
+-- Solo el administrador debe acceder a fabricantes; se preserva al propietario.
+DO $$
+DECLARE
+  politica record;
+  concesionario record;
+BEGIN
+  FOR politica IN
+    SELECT polname FROM pg_policy WHERE polrelid = 'public.fabricantes'::regclass
+  LOOP
+    EXECUTE format('DROP POLICY %I ON public.fabricantes', politica.polname);
+  END LOOP;
+
+  REVOKE ALL PRIVILEGES ON public.fabricantes FROM PUBLIC, joyeria_admin;
+  FOR concesionario IN
+    SELECT DISTINCT r.rolname
+    FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+      JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.oid = 'public.fabricantes'::regclass
+      AND r.oid NOT IN (c.relowner, 'joyeria_admin'::regrole::oid)
+    UNION
+    SELECT DISTINCT r.rolname
+    FROM pg_attribute columna JOIN pg_class c ON c.oid = columna.attrelid
+      CROSS JOIN LATERAL aclexplode(columna.attacl) a
+      JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.oid = 'public.fabricantes'::regclass AND columna.attnum > 0 AND NOT columna.attisdropped
+      AND r.oid NOT IN (c.relowner, 'joyeria_admin'::regrole::oid)
+  LOOP
+    EXECUTE format('REVOKE ALL PRIVILEGES ON public.fabricantes FROM %I', concesionario.rolname);
+  END LOOP;
+END $$;
 
 -- Solo se reemplazan políticas asignadas exclusivamente a los roles de joyería.
 DO $$
@@ -144,7 +170,6 @@ GRANT USAGE ON SEQUENCE public.piezas_id_seq, public.pedidos_id_seq, public.piez
 CREATE POLICY admin_piezas ON public.piezas FOR ALL TO joyeria_admin USING (true) WITH CHECK (true);
 CREATE POLICY admin_pedidos ON public.pedidos FOR ALL TO joyeria_admin USING (true) WITH CHECK (true);
 CREATE POLICY admin_items ON public.piezas_pedidos FOR ALL TO joyeria_admin USING (true) WITH CHECK (true);
-DROP POLICY IF EXISTS admin_lee_fabricantes ON public.fabricantes;
 CREATE POLICY admin_lee_fabricantes ON public.fabricantes FOR SELECT TO joyeria_admin USING (true);
 
 CREATE POLICY publico_lee_piezas ON public.piezas
@@ -298,6 +323,31 @@ BEGIN
   END LOOP;
   IF has_schema_privilege('joyeria_publico', 'public', 'CREATE') THEN
     RAISE EXCEPTION 'joyeria_publico conserva CREATE sobre el esquema public';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_roles r
+    WHERE r.rolname IN ('joyeria_publico', 'anon', 'authenticated')
+      AND (has_any_column_privilege(r.oid, 'public.fabricantes', 'SELECT')
+        OR has_any_column_privilege(r.oid, 'public.fabricantes', 'INSERT')
+        OR has_any_column_privilege(r.oid, 'public.fabricantes', 'UPDATE')
+        OR has_any_column_privilege(r.oid, 'public.fabricantes', 'REFERENCES')
+        OR has_table_privilege(r.oid, 'public.fabricantes', 'DELETE')
+        OR has_table_privilege(r.oid, 'public.fabricantes', 'TRUNCATE')
+        OR has_table_privilege(r.oid, 'public.fabricantes', 'TRIGGER'))
+  ) THEN
+    RAISE EXCEPTION 'Un rol público conserva permisos efectivos sobre fabricantes; revisa sus roles heredados';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+    WHERE c.oid = 'public.fabricantes'::regclass
+      AND a.grantee NOT IN (c.relowner, 'joyeria_admin'::regrole::oid)
+    UNION ALL
+    SELECT 1 FROM pg_attribute columna JOIN pg_class c ON c.oid = columna.attrelid
+      CROSS JOIN LATERAL aclexplode(columna.attacl) a
+    WHERE c.oid = 'public.fabricantes'::regclass AND columna.attnum > 0 AND NOT columna.attisdropped
+      AND a.grantee NOT IN (c.relowner, 'joyeria_admin'::regrole::oid)
+  ) THEN
+    RAISE EXCEPTION 'Hay concesiones adicionales sobre fabricantes; revisa sus propietarios y otorgantes';
   END IF;
   IF has_any_column_privilege('joyeria_publico', 'public.intentos_consulta_pedido', 'SELECT')
      OR has_any_column_privilege('joyeria_publico', 'public.intentos_consulta_pedido', 'INSERT')

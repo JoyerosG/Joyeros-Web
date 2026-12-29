@@ -21,8 +21,9 @@ const tx = {
     groupBy: async () => [{ pieza_id: 1n, _sum: { cantidad: 1 } }],
   },
   pedidos: {
-    findUnique: async ({ where }) => {
+    findUnique: async ({ where, select }) => {
       pasos.push("consulta");
+      assert.equal(select.estado, true);
       const pedido = guardados.find((p) => p.solicitud_id === where.solicitud_id);
       return pedido && { ...pedido, piezas_pedidos: pedido.piezas_pedidos.create };
     },
@@ -33,7 +34,10 @@ const tx = {
         created_at: new Date("2026-12-29T04:30:00Z"),
       };
       guardados.push(pedido);
-      if (conflictoUnico) throw Object.assign(new Error("Conflicto simulado"), { code: "P2002" });
+      if (conflictoUnico) {
+        if (conflictoUnico === "cancelado") pedido.estado = "cancelado";
+        throw Object.assign(new Error("Conflicto simulado"), { code: "P2002" });
+      }
       return { id: pedido.id, codigo_publico: pedido.codigo_publico, created_at: pedido.created_at };
     },
   },
@@ -139,6 +143,26 @@ test("un conflicto P2002 relee el pedido por solicitud_id", async () => {
   const respuesta = await handler(request([{ id: "1", cantidad: 1 }]));
   assert.equal(respuesta.statusCode, 200);
   assert.deepEqual(JSON.parse(respuesta.body).pedidos, [guardados[0].codigo_publico]);
+});
+
+test("un reintento de un pedido cancelado no devuelve éxito ni procesa otro pago", async () => {
+  limpiar();
+  const evento = request([{ id: "1", cantidad: 1 }]);
+  assert.equal((await handler(evento)).statusCode, 200);
+  guardados[0].estado = "cancelado";
+  const respuesta = await handler(evento);
+  assert.equal(respuesta.statusCode, 409);
+  assert.equal(JSON.parse(respuesta.body).pedidoCancelado, true);
+  assert.equal(guardados.length, 1);
+  assert.equal(pagos.length, 1);
+});
+
+test("un conflicto P2002 también rechaza un pedido ya cancelado", async () => {
+  limpiar();
+  conflictoUnico = "cancelado";
+  const respuesta = await handler(request([{ id: "1", cantidad: 1 }]));
+  assert.equal(respuesta.statusCode, 409);
+  assert.equal(JSON.parse(respuesta.body).pedidoCancelado, true);
 });
 
 test("solo los pedidos pagados se descuentan de disponibilidad", async () => {

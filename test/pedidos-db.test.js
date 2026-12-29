@@ -66,6 +66,24 @@ test("el rol público no puede modificar, borrar ni registrar pagos verificados"
     });
     const [identidad] = await publico.$queryRaw`SELECT current_user AS nombre`;
     assert.equal(identidad.nombre, "joyeria_publico");
+    const [fabricantes] = await publico.$queryRaw`
+      SELECT relrowsecurity FROM pg_class WHERE oid = 'public.fabricantes'::regclass`;
+    assert.equal(fabricantes.relrowsecurity, true);
+    const roles = await publico.$queryRaw`
+      SELECT r.rolname,
+        has_any_column_privilege(r.oid, 'public.fabricantes', 'SELECT') AS lectura,
+        has_any_column_privilege(r.oid, 'public.fabricantes', 'INSERT') AS insercion,
+        has_any_column_privilege(r.oid, 'public.fabricantes', 'UPDATE') AS actualizacion,
+        has_any_column_privilege(r.oid, 'public.fabricantes', 'REFERENCES') AS referencias,
+        has_table_privilege(r.oid, 'public.fabricantes', 'DELETE') AS borrado,
+        has_table_privilege(r.oid, 'public.fabricantes', 'TRUNCATE') AS truncado,
+        has_table_privilege(r.oid, 'public.fabricantes', 'TRIGGER') AS disparadores
+      FROM pg_roles r WHERE r.rolname IN ('joyeria_publico', 'anon', 'authenticated')`;
+    assert.ok(roles.some((rol) => rol.rolname === "joyeria_publico"));
+    for (const { rolname, ...permisos } of roles) {
+      assert.ok(Object.values(permisos).every((permiso) => permiso === false), rolname);
+    }
+    assert.deepEqual(await db.$queryRaw`SELECT id FROM public.fabricantes WHERE false`, []);
 
     async function denegado(consulta, mensaje = /permission denied/i) {
       await assert.rejects(
@@ -83,6 +101,7 @@ test("el rol público no puede modificar, borrar ni registrar pagos verificados"
     await denegado((tx) => tx.$executeRaw`UPDATE public.piezas_pedidos SET cantidad = 2 WHERE id = ${pedido.piezas_pedidos[0].id}`);
     await denegado((tx) => tx.$executeRaw`DELETE FROM public.piezas_pedidos WHERE id = ${pedido.piezas_pedidos[0].id}`);
     await denegado((tx) => tx.$queryRaw`SELECT pago_id FROM public.pedidos WHERE id = ${pedido.id}`);
+    await denegado((tx) => tx.$queryRaw`SELECT id FROM public.fabricantes WHERE false`);
 
     const rollback = new Error("Revertir inserción permitida");
     await assert.rejects(publico.$transaction(async (tx) => {
