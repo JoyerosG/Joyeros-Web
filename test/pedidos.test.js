@@ -112,6 +112,8 @@ test("el mismo intento no crea dos pedidos; el pago simulado exitoso no vence", 
   assert.equal((await handler(request([{ id: "2", cantidad: 1 }], cliente, id))).statusCode, 409);
   guardados[0].reserva_hasta = new Date(Date.now() - 1);
   assert.equal((await handler(evento)).statusCode, 200);
+  guardados[0].estado = "confirmado";
+  assert.equal((await handler(evento)).statusCode, 200);
   guardados[0].estado = "pendiente";
   guardados[0].pago_simulado_completado = false;
   guardados[0].reserva_hasta = new Date(Date.now() - 1);

@@ -7,6 +7,7 @@ exports.handler = async (event) => {
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     body: JSON.stringify({
       pagoSimulado: process.env.PAGO_SIMULADO === "true",
+      adminHabilitado: process.env.ADMIN_HABILITADO === "true",
       googlePlacesHabilitado: process.env.GOOGLE_PLACES_HABILITADO === "true",
       googleMapsApiKey: process.env.GOOGLE_PLACES_HABILITADO === "true"
         ? process.env.GOOGLE_MAPS_BROWSER_API_KEY || "" : "",

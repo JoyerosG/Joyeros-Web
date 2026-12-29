@@ -16,14 +16,11 @@ function database() {
   return client;
 }
 
-async function piezasDisponibles(tx, ids) {
-  const where = { activa: true };
-  if (ids) where.id = { in: ids };
-  const piezas = await tx.piezas.findMany({ where, orderBy: { created_at: "asc" } });
+async function reservasPorPieza(tx, ids) {
   const reservas = await tx.piezas_pedidos.groupBy({
     by: ["pieza_id"],
     where: {
-      pieza_id: { in: piezas.map((pieza) => pieza.id) },
+      pieza_id: { in: ids },
       pedido: {
         OR: [
           { estado: "pendiente", OR: [{ pago_verificado: true }, { reserva_hasta: { gt: new Date() } }] },
@@ -33,11 +30,18 @@ async function piezasDisponibles(tx, ids) {
     },
     _sum: { cantidad: true },
   });
-  const reservadas = new Map(reservas.map((reserva) => [reserva.pieza_id, reserva._sum.cantidad || 0]));
+  return new Map(reservas.map((reserva) => [reserva.pieza_id, reserva._sum.cantidad || 0]));
+}
+
+async function piezasDisponibles(tx, ids) {
+  const where = { activa: true };
+  if (ids) where.id = { in: ids };
+  const piezas = await tx.piezas.findMany({ where, orderBy: { created_at: "asc" } });
+  const reservadas = await reservasPorPieza(tx, piezas.map((pieza) => pieza.id));
   return piezas.map((pieza) => ({
     ...pieza,
     stock_disponible: Math.max(0, pieza.stock - (reservadas.get(pieza.id) || 0)),
   }));
 }
 
-module.exports = { database, piezasDisponibles };
+module.exports = { database, piezasDisponibles, reservasPorPieza };

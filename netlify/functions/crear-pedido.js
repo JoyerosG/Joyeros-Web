@@ -88,8 +88,10 @@ exports.handler = async (event) => {
   };
   function pedidoExistente(pedido) {
     if (pedido.solicitud_hash !== hash) return { error: "Este intento de compra corresponde a otros datos", codigo: 409 };
-    const simulado = pedido.estado === "pendiente_simulado" && pedido.pago_simulado_completado;
-    if (!simulado && (pedido.estado !== "pendiente" ||
+    const simulado = pedido.pago_simulado_completado &&
+      (pedido.estado === "pendiente_simulado" || pedido.estado === "confirmado");
+    const confirmado = pedido.estado === "confirmado" && pedido.pago_verificado;
+    if (!simulado && !confirmado && (pedido.estado !== "pendiente" ||
         (!pedido.pago_verificado && (!pedido.reserva_hasta || pedido.reserva_hasta <= new Date())))) {
       return { error: "La reserva venció. Revisa la disponibilidad y vuelve a intentarlo", codigo: 409, reservaVencida: true };
     }

@@ -48,6 +48,17 @@ test("muestra la pieza eliminada sin imagen en lugar de fallar", async () => {
   } finally { registro.piezas_pedidos[0].pieza = pieza; }
 });
 
+test("muestra al cliente que el pedido fue cancelado", async () => {
+  const estado = registro.estado;
+  registro.estado = "cancelado";
+  try {
+    const respuesta = await handler(request(consulta));
+    assert.equal(JSON.parse(respuesta.body).pedido.estado, "Cancelado");
+  } finally {
+    registro.estado = estado;
+  }
+});
+
 test("rechaza datos ajenos con una respuesta uniforme y sin información personal", async () => {
   for (const datos of [
     { ...consulta, numero: randomUUID() },

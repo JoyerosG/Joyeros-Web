@@ -19,6 +19,7 @@
   .hero h1 em { font-weight:500; color:#d6b25f; }
   .hero p { max-width:36ch; margin:18px auto 28px; opacity:.8; font-size:1.05rem; }
   .cta { display:inline-block; background:#d6b25f; color:#10201d; padding:13px 28px; border-radius:2px; font-weight:600; text-decoration:none; }
+  .cta[hidden] { display:none; }
   a[href^="tel:"] { color:inherit; }
   section { max-width:1100px; margin:0 auto; padding:48px 16px 0; }
   h2.titulo { font-family:"Cormorant Garamond",Georgia,serif; font-size:2rem; margin:0 0 20px; }
@@ -84,6 +85,7 @@
   <p>Piezas de oro de catálogo y anillos de diamante en quilates estándar.</p>
   <a class="cta" href="#catalogo">Ver catálogo</a>
   <button type="button" class="cta" id="btn-seguimiento">Consultar pedido</button>
+  <a class="cta" id="enlace-admin" href="/.netlify/functions/admin" hidden>Administración</a>
 </header>
 
 <section>
@@ -477,6 +479,7 @@
       var respuesta = await fetch("/.netlify/functions/configuracion-compra", { cache: "no-store" });
       if (!respuesta.ok) throw new Error("HTTP " + respuesta.status);
       var config = await respuesta.json();
+      document.getElementById("enlace-admin").hidden = config.adminHabilitado !== true;
       pagoHabilitado = config.pagoSimulado === true;
       document.getElementById("f-enviar").disabled = !pagoHabilitado;
       document.getElementById("pago-estado").textContent = pagoHabilitado
