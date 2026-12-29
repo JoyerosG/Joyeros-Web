@@ -14,11 +14,13 @@ La página se edita en `public/index.html`, las funciones están en
 `public` contiene los archivos estáticos; `.env` y la conexión PostgreSQL
 permanecen en el servidor.
 
-Para una base nueva, `npx prisma migrate deploy` aplica las migraciones
-existentes. No uses `migrate reset` con datos que deban conservarse. Para
-Netlify, configura `DATABASE_URL` como variable de entorno de servidor y usa
-una conexión adecuada para funciones serverless. Para migraciones puede
-necesitarse una conexión directa con permisos de administración.
+El proyecto está en desarrollo y no conserva migraciones Prisma. La base
+existente debe coincidir con `prisma/schema.prisma`. Para una base nueva,
+puedes sincronizar el esquema con `npx prisma db push`; revisa cuidadosamente
+los cambios y respalda cualquier dato antes de usarlo en una base existente.
+Si más adelante se retoman migraciones, reconcilia primero su historial con
+la base. Para Netlify, configura `DATABASE_URL` como variable de entorno de
+servidor y usa una conexión adecuada para funciones serverless.
 
 ## Compra y envío
 
@@ -48,14 +50,21 @@ cuotas y facturación apropiadas.
 ## Pedidos e inventario
 
 Un pedido agrupa sus piezas en `piezas_pedidos`. Al enviarlo queda en estado
-`pendiente` y sin pago verificado. Antes del pago simulado, el servidor bloquea
-las piezas, comprueba el inventario, calcula el importe y crea una reserva
-transaccional de cinco minutos. Al completar el pago simulado, las piezas siguen
-apartadas aunque pasen esos cinco minutos. El catálogo descuenta reservas
-vigentes, pedidos pendientes con pago real verificado y simulaciones exitosas pendientes;
-el stock físico en `piezas` no se modifica. Al vencer una reserva sin pago debe
-comprobarse de nuevo la disponibilidad. Las piezas con
-`permite_sin_inventario` pueden solicitarse sin existencias.
+`pendiente_simulado` únicamente después de que la función de pago simulado
+devuelve éxito; no se cobra dinero. En una transacción `ReadCommitted`, el
+servidor bloquea las piezas por ID, comprueba disponibilidad, calcula el
+importe con precios de la base y procesa la simulación antes de insertar el
+pedido y sus líneas. Un rechazo o error de pago no inserta ningún pedido. La
+dirección se guarda en sus campos individuales y también en el campo de texto
+para consultas existentes.
+
+La disponibilidad resta solo pedidos `pendiente_simulado` con simulación
+completada y pedidos `pendiente` con pago real verificado. No hay reserva
+temporal de cinco minutos en el flujo nuevo: el catálogo aparta las unidades
+pagadas hasta que se confirmen o cancelen. El stock físico no cambia hasta la
+confirmación administrativa. Las piezas con `permite_sin_inventario` pueden
+solicitarse sin existencias. El aviso de cinco minutos que aún aparece en la
+interfaz está desactualizado y deberá retirarse antes de publicar.
 
 Cada intento lleva un identificador único: los reintentos con los mismos datos
 devuelven el mismo pedido, y con datos diferentes se rechazan. El navegador lo
@@ -115,19 +124,59 @@ sobre pedido descontando solo parte de las unidades; antes de cancelar un
 pedido confirmado con esa versión, verifica que efectivamente se haya
 descontado la cantidad completa, porque no se guardó el descuento histórico.
 
-La cadena pública debe usar un rol distinto y limitado. El archivo
-`Scripts/RLS.sql` es un borrador anterior: permite al rol público leer estados
-de pedidos y líneas, y no contempla todos los campos y operaciones del flujo
-actual. No demuestra aislamiento completo ni debe aplicarse sin revisarlo.
-Los permisos efectivos y las políticas RLS deben validarse en la base antes
-de exponer el sitio; no basta con ocultar el enlace de administración.
+### Permisos y pruebas de base de datos
 
-Para probar la concurrencia con PostgreSQL, prepara una base **local y
-desechable** con el esquema completo, incluida la columna `codigo_publico`.
-Después, en PowerShell, configura `ADMIN_TEST_DATABASE_URL` para esa base,
-`RUN_ADMIN_DB_INTEGRATION=true` y ejecuta `node --test test\admin-db.test.js`.
-La prueba exige un servidor local y `test` en el nombre de la base; crea y
-elimina registros de prueba y no debe usarse con datos importantes.
+Hay dos scripts SQL: `Scripts/permisos.sql` configura permisos, políticas,
+bloqueos, códigos públicos, límite de consultas y restricciones de inventario;
+el otro restablece datos de prueba. Ejecuta manualmente **solo `Scripts/permisos.sql`** para
+preparar una base de desarrollo que ya tenga el esquema Prisma. Debe ejecutarlo
+un propietario confiable de las cuatro tablas, capaz de ver y bloquear todas
+las filas. Requiere los roles existentes `joyeria_publico` y `joyeria_admin`;
+no cambia sus contraseñas ni crea los roles. Asigna un código a los pedidos
+que no lo tengan y comprueba que no haya stock negativo ni cantidades no
+positivas. Respalda los datos antes de ejecutarlo.
+
+El script reemplaza las políticas asignadas exclusivamente a los roles de
+joyería en piezas y pedidos, y sus permisos directos sobre esas tablas.
+Conserva las políticas de otros roles y aborta ante políticas PUBLIC o
+compartidas que puedan interferir. También añade una política de lectura para
+`joyeria_admin` en fabricantes. Revisa cualquier error antes de continuar.
+
+La aplicación pública usa `DATABASE_URL` con `joyeria_publico`: SELECT e INSERT
+limitados, sin UPDATE, DELETE ni TRUNCATE. Para bloquear piezas sin conceder
+UPDATE, el script instala una función `SECURITY DEFINER` parametrizada y sin
+SQL dinámico; su propietario confiable conserva los permisos de bloqueo. El
+script concede a `joyeria_admin` SELECT, INSERT, UPDATE y DELETE sobre las tres
+tablas y las políticas RLS correspondientes; DELETE se necesita para limpiar
+las pruebas y no se restringe a ellas por la base. También concede lectura de
+fabricantes. La política de inserción de pagos simulados debe retirarse al
+integrar el pago real.
+
+Estos permisos **no aíslan a cada cliente**: el rol público compartido puede
+leer las columnas concedidas de todos los pedidos y agregar líneas a pedidos
+simulados. Quien obtenga esa credencial puede también insertar pedidos
+simulados sin pasar por la aplicación, incluso con una fecha elegida: Prisma
+necesita permiso INSERT sobre `created_at`. Mantén la conexión privada y no uses
+esta configuración como autorización de pagos reales. Antes de producción,
+implementa aislamiento, control de abuso y una integración de pago segura.
+
+Las pruebas de PostgreSQL están desactivadas salvo `RUN_DB_TESTS=true`. Escriben
+en la base real indicada por `DATABASE_URL`, que debe tener permisos para crear
+y limpiar las piezas y pedidos de prueba y realizar las operaciones del
+administrador. Configura además `PUBLIC_TEST_DATABASE_URL` con el rol
+`joyeria_publico` sobre **la misma base**, con el SQL anterior aplicado. No
+compartas estas conexiones. Las pruebas crean piezas activas con el nombre
+`[PRUEBA NO COMPRAR ...]`: restringe el acceso al catálogo mientras corren.
+Solo intentan limpiar sus propios IDs y notifican los identificadores si falla
+la limpieza; interrumpir el proceso puede dejar registros.
+
+En PowerShell, después de configurar las conexiones de forma privada:
+
+```powershell
+$env:RUN_DB_TESTS = "true"
+node --test test\pedidos-db.test.js test\admin-db.test.js test\publico-db.test.js test\consulta-limite-db.test.js
+Remove-Item Env:\RUN_DB_TESTS
+```
 
 ## Consultar un pedido
 
@@ -139,25 +188,38 @@ marcador. El número es
 privado: no debe publicarse ni compartirse con desconocidos. Para cambios o
 preguntas se puede llamar al 33 2511 5646.
 
-Antes de usar esta función, ejecuta manualmente en pgAdmin
-`Scripts/agregar-codigo-pedido.sql` sobre la base correcta. Añade la columna y
-asigna códigos a los pedidos existentes sin cambiar sus IDs internos. Los
+El script `Scripts/permisos.sql` añade la columna si no existe y asigna
+códigos a los pedidos que no tengan uno, sin cambiar sus IDs internos. Los
 clientes con pedidos anteriores necesitarán que la tienda les facilite su
 código de forma segura; los registros sin fecha de creación no se podrán
-consultar. El SQL también es necesario para una base nueva después de aplicar
-las migraciones existentes.
+consultar.
 
 La combinación de código, teléfono y fecha no sustituye una cuenta o una
-verificación por SMS. Antes de producción se necesita limitar intentos en el
-servidor o el proveedor y proteger los registros de acceso.
+verificación por SMS. Tras cinco intentos fallidos desde una IP en una ventana
+móvil de 24 horas, se bloquean las consultas desde esa IP hasta que expire el
+fallo más antiguo. Incluso una consulta correcta se bloquea durante ese plazo;
+las consultas correctas anteriores no consumen intentos. Personas de una
+misma red pueden compartir el bloqueo, y cambiar de IP puede evadirlo.
+
+El límite usa la IP proporcionada por Netlify en `x-nf-client-connection-ip`
+y se cierra ante una IP ausente o inválida. Debe desplegarse detrás de Netlify
+o ejecutarse localmente con `netlify dev`; no expongas directamente el servidor
+de funciones ni confíes en cabeceras enviadas por clientes fuera de ese proxy.
+Los fallos se sincronizan en PostgreSQL y el rol público no tiene acceso
+directo a su tabla. Se guarda un hash de la IP, no la IP en texto; el hash
+puede seguir siendo identificable y no equivale a anonimización. Cada consulta
+elimina hasta cien intentos vencidos, por lo que pueden conservarse más de
+24 horas si no hay tráfico suficiente. Este límite no impide leer directamente
+pedidos a quien obtenga la credencial de base de datos.
 
 **Aún no existen integración de pago real ni verificación por webhook.**
 Antes de cobrar, la integración deberá usar
-idempotencia del proveedor, autenticar webhooks y confirmar atómicamente pago
-e inventario. Si la reserva venció, deberá volver a comprobar disponibilidad;
-si ya se pagó y no hay stock, deberá gestionar el reembolso. No se debe marcar
-un pago como verificado desde el cliente ni considerar verificado un pago
-simulado.
+idempotencia del proveedor y autenticar webhooks. No se debe llamar al
+proveedor dentro de la transacción de bloqueo: un webhook con rol propio
+insertará el pedido tras verificar el pago y comprobará atómicamente el
+inventario. Si se pagó y no hay stock, deberá gestionar el reembolso. No se
+debe marcar un pago como verificado desde el cliente ni considerar verificado
+un pago simulado.
 
 ## Restablecer datos de prueba
 

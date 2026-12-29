@@ -2,6 +2,8 @@ const { Prisma } = require("@prisma/client");
 const { database } = require("../lib/database");
 const { normalizarTelefono } = require("../lib/telefono");
 const { fechaPedido, fechaValida } = require("../lib/fecha-pedido");
+const { createHash } = require("node:crypto");
+const { isIP } = require("node:net");
 
 const resp = (statusCode, obj) => ({
   statusCode,
@@ -28,40 +30,88 @@ function estadoPedido(pedido) {
   return estados[pedido.estado] || pedido.estado || "No disponible";
 }
 
-exports.handler = async (event) => {
-  if (event.httpMethod !== "POST") return resp(405, { error: "Método no permitido" });
-  if (typeof event.body !== "string" || event.body.length > 1024) return resp(400, { error: "Revisa los datos de consulta" });
+function identificadorIp(event) {
+  const ip = event.headers && event.headers["x-nf-client-connection-ip"];
+  if (typeof ip !== "string" || !isIP(ip)) return null;
+  let normalizada = ip;
+  if (isIP(ip) === 6) {
+    try {
+      normalizada = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
+    } catch {
+      return null;
+    }
+    if (normalizada.startsWith("::ffff:")) {
+      const partes = normalizada.slice(7).split(":").map((parte) => parseInt(parte, 16));
+      if (partes.length === 2) {
+        normalizada = [partes[0] >> 8, partes[0] & 255, partes[1] >> 8, partes[1] & 255].join(".");
+      }
+    }
+  }
+  return createHash("sha256").update(normalizada).digest("hex");
+}
+
+function validarConsulta(body) {
+  if (typeof body !== "string" || body.length > 1024) return null;
   let datos;
   try {
-    datos = JSON.parse(event.body);
+    datos = JSON.parse(body);
   } catch {
-    return resp(400, { error: "Revisa los datos de consulta" });
+    return null;
   }
   if (!datos || typeof datos !== "object" || Array.isArray(datos) ||
       typeof datos.numero !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(datos.numero) ||
-      !fechaValida(datos.fecha)) {
-    return resp(400, { error: "Revisa los datos de consulta" });
-  }
+      !fechaValida(datos.fecha)) return null;
   const telefono = normalizarTelefono(datos.paisTelefono, datos.telefono);
-  if (!telefono) return resp(400, { error: "Revisa los datos de consulta" });
+  if (!telefono) return null;
+  return { ...datos, telefonoNormalizado: telefono };
+}
+
+exports.handler = async (event) => {
+  if (event.httpMethod !== "POST") return resp(405, { error: "Método no permitido" });
+  const clave = identificadorIp(event);
+  if (!clave) return resp(503, { error: "No se pudo verificar la conexión. Inténtalo más tarde" });
+  const datos = validarConsulta(event.body);
 
   try {
-    const pedido = await database().pedidos.findUnique({
-      where: { codigo_publico: datos.numero.toLowerCase() },
-      select: {
-        codigo_publico: true, cliente_nombre: true, cliente_telefono: true, cliente_direccion: true,
-        created_at: true, estado: true, pago_verificado: true, pago_simulado_completado: true, reserva_hasta: true,
-        piezas_pedidos: {
-          orderBy: { id: "asc" },
-          select: { cantidad: true, precio_unitario: true, pieza: { select: { nombre: true, quilates: true, foto_url: true } } },
+    const resultado = await database().$transaction(async (tx) => {
+      const [limite] = await tx.$queryRaw`SELECT public.limitar_consulta_pedido(${clave}, ${false}) AS segundos`;
+      if (!limite || !Number.isInteger(limite.segundos) || limite.segundos < 0) {
+        throw new Error("Respuesta inválida del límite de consultas");
+      }
+      if (limite.segundos > 0) return { espera: limite.segundos };
+      if (!datos) {
+        await tx.$queryRaw`SELECT public.limitar_consulta_pedido(${clave}, ${true})`;
+        return { error: 400 };
+      }
+      const pedido = await tx.pedidos.findUnique({
+        where: { codigo_publico: datos.numero.toLowerCase() },
+        select: {
+          codigo_publico: true, cliente_nombre: true, cliente_telefono: true, cliente_direccion: true,
+          created_at: true, estado: true, pago_verificado: true, pago_simulado_completado: true, reserva_hasta: true,
+          piezas_pedidos: {
+            orderBy: { id: "asc" },
+            select: { cantidad: true, precio_unitario: true, pieza: { select: { nombre: true, quilates: true, foto_url: true } } },
+          },
         },
-      },
-    });
-    if (!pedido || (pedido.cliente_telefono !== telefono && pedido.cliente_telefono !== datos.telefono) ||
-        !pedido.created_at || fechaPedido(pedido.created_at) !== datos.fecha) {
+      });
+      if (!pedido || (pedido.cliente_telefono !== datos.telefonoNormalizado && pedido.cliente_telefono !== datos.telefono) ||
+          !pedido.created_at || fechaPedido(pedido.created_at) !== datos.fecha) {
+        await tx.$queryRaw`SELECT public.limitar_consulta_pedido(${clave}, ${true})`;
+        return { error: 404 };
+      }
+      return { pedido };
+    }, { isolationLevel: "ReadCommitted", maxWait: 30000, timeout: 30000 });
+    if (resultado.espera) {
+      const respuesta = resp(429, { error: "Demasiados intentos. Inténtalo nuevamente más tarde" });
+      respuesta.headers["Retry-After"] = String(resultado.espera);
+      return respuesta;
+    }
+    if (resultado.error === 400) return resp(400, { error: "Revisa los datos de consulta" });
+    if (resultado.error === 404) {
       return resp(404, { error: "No encontramos un pedido con esos datos" });
     }
+    const pedido = resultado.pedido;
 
     let total = new Prisma.Decimal(0), tieneTotal = true;
     const piezas = pedido.piezas_pedidos.map((linea) => {

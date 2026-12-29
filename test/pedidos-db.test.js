@@ -1,82 +1,102 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { escenario } = require("./db-pruebas");
 
-test("reservas concurrentes, idempotencia y vencimiento en PostgreSQL", {
-  skip: process.env.RUN_PEDIDOS_DB_INTEGRATION !== "true",
+test("compras concurrentes e idempotencia en PostgreSQL", {
+  skip: process.env.RUN_DB_TESTS !== "true",
 }, async () => {
   require("dotenv").config({ quiet: true });
   const { database, piezasDisponibles } = require("../netlify/lib/database");
   const { handler } = require("../netlify/functions/crear-pedido");
   const db = database();
-  const solicitudes = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const prueba = escenario(db);
   const anterior = process.env.PAGO_SIMULADO;
   process.env.PAGO_SIMULADO = "true";
-  let pieza;
   try {
-    pieza = await db.piezas.create({
-      data: { nombre: `[PRUEBA NO COMPRAR ${randomUUID()}]`, precio: "137.23", stock: 1, activa: true },
-      select: { id: true },
-    });
-    const cliente = {
-      nombre: "Prueba de integración", telefono: "3312345678", paisTelefono: "MX", calle: "Prueba",
-      numeroExterior: "1", colonia: "Prueba", codigoPostal: "64000",
-      ciudad: "Prueba", estado: "Prueba",
-    };
-    const evento = (solicitudId) => ({
-      httpMethod: "POST",
-      body: JSON.stringify({ solicitudId, cliente, items: [{ id: pieza.id.toString(), cantidad: 1, precio: 0 }] }),
-    });
-    const respuestas = await Promise.all(solicitudes.slice(0, 2).map((id) => handler(evento(id))));
-    assert.deepEqual(respuestas.map((r) => r.statusCode).sort(), [200, 409]);
-    const ganador = respuestas.findIndex((r) => r.statusCode === 200);
-    const pedido = JSON.parse(respuestas[ganador].body);
-    assert.equal(pedido.total, "137.23");
-    const duplicado = await handler(evento(solicitudes[ganador]));
-    assert.equal(duplicado.statusCode, 200);
-    assert.deepEqual(JSON.parse(duplicado.body).pedidos, pedido.pedidos);
-    assert.equal((await piezasDisponibles(db, [pieza.id]))[0].stock_disponible, 0);
-    await db.pedidos.update({
-      where: { solicitud_id: solicitudes[ganador] },
-      data: { reserva_hasta: new Date(Date.now() - 1000) },
-    });
-    assert.equal((await piezasDisponibles(db, [pieza.id]))[0].stock_disponible, 0);
-    assert.equal((await handler(evento(solicitudes[ganador]))).statusCode, 200);
-    await db.pedidos.update({
-      where: { solicitud_id: solicitudes[ganador] },
-      data: { estado: "pendiente", pago_simulado_completado: false },
-    });
-    assert.equal((await handler(evento(solicitudes[ganador]))).statusCode, 409);
-    assert.equal((await piezasDisponibles(db, [pieza.id]))[0].stock_disponible, 1);
-    assert.equal((await handler(evento(solicitudes[2]))).statusCode, 200);
-    await db.pedidos.update({
-      where: { solicitud_id: solicitudes[2] },
-      data: { estado: "pendiente", pago_simulado_completado: false, reserva_hasta: new Date(Date.now() - 1000) },
-    });
-    const doble = await Promise.all([handler(evento(solicitudes[3])), handler(evento(solicitudes[3]))]);
-    assert.ok(doble.some((r) => r.statusCode === 200));
-    assert.ok(doble.every((r) => r.statusCode === 200 || r.statusCode === 409));
-    assert.equal(await db.pedidos.count({ where: { solicitud_id: solicitudes[3] } }), 1);
-    assert.equal((await handler(evento(solicitudes[3]))).statusCode, 200);
-    assert.equal((await db.piezas.findUnique({ where: { id: pieza.id } })).stock, 1);
+    const pieza = await prueba.crearPieza();
+    const solicitudes = Array.from({ length: 10 }, () => prueba.solicitud());
+    const respuestas = await Promise.all(solicitudes.map((id) => handler(prueba.compra(pieza, id))));
+    assert.equal(respuestas.filter((respuesta) => respuesta.statusCode === 200).length, 1);
+    assert.equal(respuestas.filter((respuesta) => respuesta.statusCode === 409).length, 9);
+    assert.equal(JSON.parse(respuestas.find((respuesta) => respuesta.statusCode === 200).body).total, "137.23");
+    assert.equal(await db.pedidos.count({ where: { solicitud_id: { in: solicitudes } } }), 1);
+    assert.equal((await piezasDisponibles(db, [pieza]))[0].stock_disponible, 0);
+
+    const otraPieza = await prueba.crearPieza();
+    const mismoId = prueba.solicitud();
+    const duplicados = await Promise.all(Array.from({ length: 5 }, () => handler(prueba.compra(otraPieza, mismoId))));
+    assert.deepEqual(duplicados.map((respuesta) => respuesta.statusCode), [200, 200, 200, 200, 200]);
+    assert.equal(new Set(duplicados.map((respuesta) => JSON.parse(respuesta.body).pedidos[0])).size, 1);
+    assert.equal(await db.pedidos.count({ where: { solicitud_id: mismoId } }), 1);
+    assert.equal((await piezasDisponibles(db, [otraPieza]))[0].stock_disponible, 0);
   } finally {
     try {
-      if (pieza) {
-        await db.piezas_pedidos.deleteMany({
-          where: { pieza_id: pieza.id, pedido: { solicitud_id: { in: solicitudes } } },
-        });
-        await db.pedidos.deleteMany({
-          where: { solicitud_id: { in: solicitudes }, piezas_pedidos: { none: {} } },
-        });
-        const eliminado = await db.piezas.deleteMany({
-          where: { id: pieza.id, piezas_pedidos: { none: {} } },
-        });
-        if (eliminado.count !== 1) throw new Error("No se pudo limpiar la pieza de prueba; revisa sus pedidos asociados");
-      }
+      await prueba.limpiar();
     } finally {
       if (anterior === undefined) delete process.env.PAGO_SIMULADO;
       else process.env.PAGO_SIMULADO = anterior;
       await db.$disconnect();
+    }
+  }
+});
+
+test("el rol público no puede modificar, borrar ni registrar pagos verificados", {
+  skip: process.env.RUN_DB_TESTS !== "true",
+}, async () => {
+  require("dotenv").config({ quiet: true });
+  if (!process.env.PUBLIC_TEST_DATABASE_URL) throw new Error("Falta configurar PUBLIC_TEST_DATABASE_URL para la prueba");
+  const { PrismaClient } = require("@prisma/client");
+  const { PrismaPg } = require("@prisma/adapter-pg");
+  const { database } = require("../netlify/lib/database");
+  const db = database();
+  const publico = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.PUBLIC_TEST_DATABASE_URL }) });
+  const prueba = escenario(db);
+  const solicitud = prueba.solicitud();
+  try {
+    const pieza = await prueba.crearPieza();
+    const adminPieza = await db.piezas.findUnique({ where: { id: pieza }, select: { nombre: true } });
+    const publicaPieza = await publico.piezas.findUnique({ where: { id: pieza }, select: { nombre: true } });
+    assert.deepEqual(publicaPieza, adminPieza, "Las conexiones deben apuntar a la misma base");
+    const pedido = await db.pedidos.create({
+      data: {
+        solicitud_id: solicitud, estado: "pendiente_simulado", pago_simulado_completado: true,
+        piezas_pedidos: { create: { pieza_id: pieza, cantidad: 1, precio_unitario: "137.23" } },
+      },
+      select: { id: true, piezas_pedidos: { select: { id: true } } },
+    });
+    const [identidad] = await publico.$queryRaw`SELECT current_user AS nombre`;
+    assert.equal(identidad.nombre, "joyeria_publico");
+
+    async function denegado(consulta, mensaje = /permission denied/i) {
+      await assert.rejects(
+        publico.$transaction(async (tx) => {
+          await consulta(tx);
+          throw new Error("La operación prohibida fue autorizada");
+        }),
+        (error) => mensaje.test(error.message)
+      );
+    }
+    await denegado((tx) => tx.$executeRaw`UPDATE public.pedidos SET estado = 'cancelado' WHERE id = ${pedido.id}`);
+    await denegado((tx) => tx.$executeRaw`DELETE FROM public.pedidos WHERE id = ${pedido.id}`);
+    await denegado((tx) => tx.$executeRaw`UPDATE public.piezas SET stock = 2 WHERE id = ${pieza}`);
+    await denegado((tx) => tx.$executeRaw`DELETE FROM public.piezas WHERE id = ${pieza}`);
+    await denegado((tx) => tx.$executeRaw`UPDATE public.piezas_pedidos SET cantidad = 2 WHERE id = ${pedido.piezas_pedidos[0].id}`);
+    await denegado((tx) => tx.$executeRaw`DELETE FROM public.piezas_pedidos WHERE id = ${pedido.piezas_pedidos[0].id}`);
+    await denegado((tx) => tx.$queryRaw`SELECT pago_id FROM public.pedidos WHERE id = ${pedido.id}`);
+
+    const rollback = new Error("Revertir inserción permitida");
+    await assert.rejects(publico.$transaction(async (tx) => {
+      await tx.$executeRaw`INSERT INTO public.pedidos (estado, pago_verificado, pago_simulado_completado, created_at)
+        VALUES ('pendiente_simulado', false, true, CURRENT_TIMESTAMP)`;
+      throw rollback;
+    }), (error) => error === rollback);
+    await denegado((tx) => tx.$executeRaw`INSERT INTO public.pedidos (estado, pago_verificado, pago_simulado_completado)
+      VALUES ('pendiente_simulado', true, true)`, /row-level security/i);
+  } finally {
+    try {
+      await prueba.limpiar();
+    } finally {
+      await Promise.all([db.$disconnect(), publico.$disconnect()]);
     }
   }
 });

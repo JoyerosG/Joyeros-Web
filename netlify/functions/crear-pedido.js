@@ -82,27 +82,16 @@ exports.handler = async (event) => {
       .sort((a, b) => a[0].localeCompare(b[0])),
   })).digest("hex");
   const seleccionPedido = {
-    id: true, codigo_publico: true, created_at: true, solicitud_hash: true, reserva_hasta: true, estado: true, pago_verificado: true,
-    pago_simulado_completado: true,
+    codigo_publico: true, created_at: true, solicitud_hash: true,
     piezas_pedidos: { select: { cantidad: true, precio_unitario: true } },
   };
   function pedidoExistente(pedido) {
     if (pedido.solicitud_hash !== hash) return { error: "Este intento de compra corresponde a otros datos", codigo: 409 };
-    const simulado = pedido.pago_simulado_completado &&
-      (pedido.estado === "pendiente_simulado" || pedido.estado === "confirmado");
-    const confirmado = pedido.estado === "confirmado" && pedido.pago_verificado;
-    if (!simulado && !confirmado && (pedido.estado !== "pendiente" ||
-        (!pedido.pago_verificado && (!pedido.reserva_hasta || pedido.reserva_hasta <= new Date())))) {
-      return { error: "La reserva venció. Revisa la disponibilidad y vuelve a intentarlo", codigo: 409, reservaVencida: true };
-    }
-    if (!pedido.pago_verificado && !pedido.pago_simulado_completado) {
-      return { error: "La compra sigue en proceso. Inténtalo nuevamente en unos momentos", codigo: 409 };
-    }
     const total = pedido.piezas_pedidos.reduce(
       (suma, pieza) => suma.plus(new Prisma.Decimal(pieza.precio_unitario).times(pieza.cantidad)),
       new Prisma.Decimal(0)
     );
-    return { id: pedido.id, codigo: pedido.codigo_publico, fecha: pedido.created_at, total: total.toFixed(2), reservaHasta: pedido.reserva_hasta };
+    return { codigo: pedido.codigo_publico, fecha: pedido.created_at, total: total.toFixed(2) };
   }
 
   try {
@@ -113,7 +102,7 @@ exports.handler = async (event) => {
       pedido = await db.$transaction(async (tx) => {
         let anterior = await tx.pedidos.findUnique({ where: { solicitud_id: solicitudId }, select: seleccionPedido });
         if (anterior) return pedidoExistente(anterior);
-        await tx.$queryRaw(Prisma.sql`SELECT id FROM piezas WHERE id IN (${Prisma.join(Array.from(cantidades.keys()))}) ORDER BY id FOR UPDATE`);
+        await tx.$queryRaw(Prisma.sql`SELECT public.bloquear_piezas_para_pedido(ARRAY[${Prisma.join(Array.from(cantidades.keys()))}]::bigint[])`);
         anterior = await tx.pedidos.findUnique({ where: { solicitud_id: solicitudId }, select: seleccionPedido });
         if (anterior) return pedidoExistente(anterior);
         const piezas = await piezasDisponibles(tx, Array.from(cantidades.keys()));
@@ -131,16 +120,34 @@ exports.handler = async (event) => {
           }
           total = total.plus(precio.times(cantidad));
         }
-        const reservaHasta = new Date(Date.now() + 5 * 60 * 1000);
+        let pagoExitoso;
+        try {
+          // Con pago real NO se llama al proveedor dentro de la transacción; el webhook insertará el pedido con otro rol.
+          pagoExitoso = await procesarPago({ total: total.toFixed(2), solicitudId });
+        } catch (error) {
+          console.error("Error al procesar el pago simulado:", error instanceof Error ? error.name : "Error inesperado");
+          return { error: "El pago no está disponible", codigo: 503 };
+        }
+        if (!pagoExitoso) return { error: "El pago no está disponible", codigo: 503 };
         const guardado = await tx.pedidos.create({
           data: {
             cliente_nombre: cliente.nombre,
             cliente_telefono: cliente.telefono,
             cliente_direccion: direccion,
-            estado: "pendiente",
+            calle: cliente.calle,
+            numero_exterior: cliente.numeroExterior,
+            numero_interior: cliente.numeroInterior || null,
+            colonia: cliente.colonia,
+            codigo_postal: cliente.codigoPostal,
+            municipio: cliente.ciudad,
+            estado_envio: cliente.estado,
+            pais: "MX",
+            referencias: cliente.referencias || null,
+            estado: "pendiente_simulado",
+            pago_verificado: false,
+            pago_simulado_completado: true,
             solicitud_id: solicitudId,
             solicitud_hash: hash,
-            reserva_hasta: reservaHasta,
             piezas_pedidos: {
               create: Array.from(cantidades, ([id, cantidad]) => ({
                 pieza_id: id,
@@ -149,10 +156,10 @@ exports.handler = async (event) => {
               })),
             },
           },
-          select: { id: true, codigo_publico: true, created_at: true },
+          select: { codigo_publico: true, created_at: true },
         });
-        return { id: guardado.id, codigo: guardado.codigo_publico, fecha: guardado.created_at, total: total.toFixed(2), reservaHasta, nuevo: true };
-      }, { isolationLevel: "ReadCommitted" });
+        return { codigo: guardado.codigo_publico, fecha: guardado.created_at, total: total.toFixed(2) };
+      }, { isolationLevel: "ReadCommitted", maxWait: 30000, timeout: 30000 });
     } catch (error) {
       if (error.code !== "P2002") throw error;
       const anterior = await db.pedidos.findUnique({ where: { solicitud_id: solicitudId }, select: seleccionPedido });
@@ -160,36 +167,7 @@ exports.handler = async (event) => {
       pedido = pedidoExistente(anterior);
     }
 
-    if (pedido.error) return resp(pedido.codigo, { error: pedido.error, reservaVencida: !!pedido.reservaVencida });
-    if (pedido.nuevo && pedido.reservaHasta <= new Date()) {
-      return resp(409, { error: "La reserva venció. Revisa la disponibilidad y vuelve a intentarlo", reservaVencida: true });
-    }
-    if (pedido.nuevo) {
-      let resultado;
-      try {
-        resultado = await procesarPago({ pedidoId: pedido.id.toString(), total: pedido.total, solicitudId });
-      } catch (error) {
-        await db.pedidos.updateMany({
-          where: { id: pedido.id, pago_verificado: false },
-          data: { estado: "fallido", reserva_hasta: null },
-        });
-        throw error;
-      }
-      if (!resultado) {
-        await db.pedidos.updateMany({
-          where: { id: pedido.id, pago_verificado: false },
-          data: { estado: "fallido", reserva_hasta: null },
-        });
-        return resp(503, { error: "El pago no está disponible" });
-      }
-      const actualizado = await db.pedidos.updateMany({
-        where: { id: pedido.id, estado: "pendiente", reserva_hasta: { gt: new Date() } },
-        data: { estado: "pendiente_simulado", pago_simulado_completado: true, reserva_hasta: null },
-      });
-      if (actualizado.count !== 1) {
-        return resp(409, { error: "La reserva venció. Revisa la disponibilidad y vuelve a intentarlo", reservaVencida: true });
-      }
-    }
+    if (pedido.error) return resp(pedido.codigo, { error: pedido.error });
     return resp(200, {
       ok: true, pedidos: [pedido.codigo], fechaCreacion: fechaPedido(pedido.fecha), total: pedido.total,
       pagoSimulado: true,

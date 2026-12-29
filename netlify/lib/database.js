@@ -23,7 +23,7 @@ async function reservasPorPieza(tx, ids) {
       pieza_id: { in: ids },
       pedido: {
         OR: [
-          { estado: "pendiente", OR: [{ pago_verificado: true }, { reserva_hasta: { gt: new Date() } }] },
+          { estado: "pendiente", pago_verificado: true },
           { estado: "pendiente_simulado", pago_simulado_completado: true },
         ],
       },
@@ -36,7 +36,14 @@ async function reservasPorPieza(tx, ids) {
 async function piezasDisponibles(tx, ids) {
   const where = { activa: true };
   if (ids) where.id = { in: ids };
-  const piezas = await tx.piezas.findMany({ where, orderBy: { created_at: "asc" } });
+  const piezas = await tx.piezas.findMany({
+    where,
+    orderBy: { created_at: "asc" },
+    select: {
+      id: true, nombre: true, descripcion: true, precio: true, stock: true, foto_url: true,
+      categoria: true, quilates: true, fotos_extra: true, permite_sin_inventario: true, dias_fabricacion: true,
+    },
+  });
   const reservadas = await reservasPorPieza(tx, piezas.map((pieza) => pieza.id));
   return piezas.map((pieza) => ({
     ...pieza,

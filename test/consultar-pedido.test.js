@@ -13,12 +13,24 @@ const registro = {
     { cantidad: 1, precio_unitario: "200.10", pieza: { nombre: "Collar", quilates: "1", foto_url: null } },
   ],
 };
-db.database = () => ({ pedidos: {
-  findUnique: async ({ where }) => where.codigo_publico === codigo ? registro : null,
-} });
+let intentos = new Map(), ahora = Date.now();
+const tx = {
+  pedidos: { findUnique: async ({ where }) => where.codigo_publico === codigo ? registro : null },
+  $queryRaw: async (_consulta, clave, fallo) => {
+    const vigentes = (intentos.get(clave) || []).filter((fecha) => fecha > ahora - 24 * 60 * 60 * 1000);
+    intentos.set(clave, vigentes);
+    if (vigentes.length >= 5) return [{ segundos: Math.ceil((vigentes[0] + 24 * 60 * 60 * 1000 - ahora) / 1000) }];
+    if (fallo) vigentes.push(ahora);
+    return [{ segundos: 0 }];
+  },
+};
+db.database = () => ({ $transaction: async (fn) => fn(tx) });
 const { handler } = require("../netlify/functions/consultar-pedido");
 const consulta = { numero: codigo, paisTelefono: "MX", telefono: "3312345678", fecha: "2026-12-28" };
-function request(datos) { return { httpMethod: "POST", body: JSON.stringify(datos) }; }
+function request(datos, ip = "192.0.2.1") {
+  return { httpMethod: "POST", headers: { "x-nf-client-connection-ip": ip }, body: JSON.stringify(datos) };
+}
+test.beforeEach(() => { intentos = new Map(); ahora = Date.now(); });
 
 test("consulta solo lectura por número aleatorio, teléfono y fecha de Ciudad de México", async () => {
   const respuesta = await handler(request(consulta));
@@ -92,4 +104,33 @@ test("acepta teléfonos históricos sin lada y no inventa precios ausentes", asy
     registro.cliente_telefono = "+523312345678";
     registro.piezas_pedidos[0].precio_unitario = "100.25";
   }
+});
+
+test("bloquea después de cinco fallos por IP durante 24 horas", async () => {
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await handler(request({ ...consulta, telefono: "3312345679" }))).statusCode, 404);
+  }
+  const bloqueado = await handler(request(consulta));
+  assert.equal(bloqueado.statusCode, 429);
+  assert.equal(bloqueado.headers["Retry-After"], "86400");
+  assert.equal((await handler(request(consulta, "192.0.2.2"))).statusCode, 200);
+  ahora += 24 * 60 * 60 * 1000 - 1;
+  assert.equal((await handler(request(consulta))).statusCode, 429);
+  ahora += 1;
+  assert.equal((await handler(request(consulta))).statusCode, 200);
+});
+
+test("cuenta solicitudes inválidas, pero no consultas exitosas", async () => {
+  for (let i = 0; i < 6; i++) assert.equal((await handler(request(consulta))).statusCode, 200);
+  for (let i = 0; i < 5; i++) assert.equal((await handler(request({ ...consulta, numero: "inválido" }))).statusCode, 400);
+  assert.equal((await handler(request(consulta))).statusCode, 429);
+});
+
+test("usa únicamente una IP válida del proxy confiable y normaliza IPv6", async () => {
+  assert.equal((await handler({ ...request(consulta), headers: { "x-forwarded-for": "192.0.2.1" } })).statusCode, 503);
+  assert.equal((await handler(request(consulta, "192.0.2.1, 192.0.2.2"))).statusCode, 503);
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await handler(request({ ...consulta, fecha: "2026-12-29" }, "::ffff:192.0.2.1"))).statusCode, 404);
+  }
+  assert.equal((await handler(request(consulta, "192.0.2.1"))).statusCode, 429);
 });
